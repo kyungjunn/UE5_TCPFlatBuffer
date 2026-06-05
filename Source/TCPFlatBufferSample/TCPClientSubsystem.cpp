@@ -1,4 +1,4 @@
-// Fill out your copyright notice in the Description page of Project Settings.
+Ôªø// Fill out your copyright notice in the Description page of Project Settings.
 
 
 #include "TCPClientSubsystem.h"
@@ -9,11 +9,23 @@
 
 #include "UserPacket_generated.h"
 
+void UTCPClientSubsystem::Deinitialize()
+{
+	Disconnect();
+
+	Super::Deinitialize();
+}
+
 bool UTCPClientSubsystem::Connect(const FString& Host, int32 Port)
 {
-	//OS∫∞ º“ƒœ ª˝º∫ Ω√Ω∫≈€
+	//WSStartup
+	//OSÎ≥Ñ ÏÜåÏºì ÏÉùÏÑ± ÏãúÏä§ÌÖú
 	ISocketSubsystem* SocketSubSystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
 
+	//socket
+	//SOCKADDR
+
+	//hostent
 	//getaddrinfo()
 	FAddressInfoResult AddrInfo = SocketSubSystem->GetAddressInfo(*Host, nullptr, EAddressInfoFlags::Default, NAME_None);
 
@@ -33,7 +45,7 @@ bool UTCPClientSubsystem::Connect(const FString& Host, int32 Port)
 		return false;
 	}
 
-	RecvBuffer.Reset();
+	ServerSocket->SetNonBlocking(false);
 
 	OnTCPConnected.Broadcast();
 
@@ -60,12 +72,13 @@ bool UTCPClientSubsystem::IsConncted() const
 	return ServerSocket != nullptr && ServerSocket->GetConnectionState() == SCS_Connected;
 }
 
+
 void UTCPClientSubsystem::SendLogin(const FString& UserID, const FString& Password)
 {
 	flatbuffers::FlatBufferBuilder Builder;
 
-	const FTCHARToUTF8 UserUTF8(UserID);
-	const FTCHARToUTF8 PasswordUTF8(Password);
+	const FTCHARToUTF8 UserUTF8(*UserID);
+	const FTCHARToUTF8 PasswordUTF8(*Password);
 
 	auto LoginData = UserPacket::CreateC2S_LoginDirect(
 		Builder,
@@ -84,74 +97,102 @@ void UTCPClientSubsystem::SendLogin(const FString& UserID, const FString& Passwo
 	SendAll(Builder.GetBufferPointer(), Builder.GetSize());
 }
 
+void UTCPClientSubsystem::SendSignup(const FString& UserID, const FString& Password, const FString& Name)
+{
+	flatbuffers::FlatBufferBuilder Builder;
+
+	const FTCHARToUTF8 UserUTF8(*UserID);
+	const FTCHARToUTF8 PasswordUTF8(*Password);
+	const FTCHARToUTF8 NameUTF8(*Name);
+
+	auto LoginData = UserPacket::CreateC2S_SignupDirect(
+		Builder,
+		UserUTF8.Get(),
+		PasswordUTF8.Get(),
+		NameUTF8.Get()
+	);
+
+	auto PacketData = UserPacket::CreatePacketData(
+		Builder,
+		UserPacket::PacketType_C2S_Signup,
+		LoginData.Union()
+	);
+
+	Builder.Finish(PacketData);
+
+	SendAll(Builder.GetBufferPointer(), Builder.GetSize());
+}
+
 void UTCPClientSubsystem::RecvAll()
 {
-	if (!ServerSocket)
+	if (!IsConncted())
 	{
 		return;
 	}
 
-	//1. 2byte «Ï¥ı πﬁ±‚
 	uint32 Pending = 0;
-	
-	int32 RecvBytes = 0;
-	uint16 PacketSize = 0;
-	while (ServerSocket->HasPendingData(Pending))
+	if (!ServerSocket->HasPendingData(Pending) || Pending <= 0)
 	{
-		if (ServerSocket->Recv((uint8*)&PacketSize, sizeof(PacketSize), RecvBytes) || RecvBytes == 0)
+		return;
+	}
+
+	//1. 2byte Ìó§Îçî Î∞õÍ∏∞
+	uint16 NetPacketSize = 0; //BigEndian
+	uint16 PacketSize = 0; //LitteleEndian
+	int32 TotalRecvBytes = 0;
+	int32 RecvBytes = 0;
+	//2Î∞îÏù¥Ìä∏ Î∞õÏïòÎÉê?
+	while (TotalRecvBytes < (int32)sizeof(NetPacketSize))
+	{
+		if (!ServerSocket->Recv((uint8*)&NetPacketSize + TotalRecvBytes, sizeof(NetPacketSize) - TotalRecvBytes, RecvBytes) || RecvBytes == 0)
 		{
 			Disconnect();
 			break;
 		}
-
-		if (RecvBytes == 2)
-		{
-			break;
-		}
+		TotalRecvBytes += RecvBytes;
 	}
-
+	PacketSize = NETWORK_ORDER16(NetPacketSize);
 
 
 	//Body
-	while (ServerSocket->HasPendingData(Pending))
+	RecvBuffer.SetNumUninitialized(PacketSize);
+	TotalRecvBytes = 0;
+	RecvBytes = 0;
+	while (TotalRecvBytes < (int32)(PacketSize))
 	{
-		if (ServerSocket->Recv(RecvBuffer.GetData(), PacketSize, RecvBytes) || RecvBytes == 0)
+		if (!ServerSocket->Recv(RecvBuffer.GetData() + TotalRecvBytes, PacketSize - TotalRecvBytes, RecvBytes) || RecvBytes == 0)
 		{
 			Disconnect();
 			break;
 		}
-
-		if (RecvBytes == PacketSize)
-		{
-			break;
-		}
+		TotalRecvBytes += RecvBytes;
 	}
 
-	if (RecvBytes > 0)
-	{
-		RecvBuffer.SetNum(RecvBytes);
-		DispatchPacket();
-		RecvBuffer.Reset();
-	}
+	DispatchPacket();
+	RecvBuffer.Reset();
+
 }
 
 bool UTCPClientSubsystem::SendAll(const uint8* Body, uint32 BodyLength)
 {
+	if (!IsConncted())
+	{
+		return false;
+	}
+
+	//char Buffer[2 + BodyLength];
 	TArray<uint8> Packet;
-	//[][] [][][][][][][]
+
 	Packet.Reserve(2 + BodyLength);
-	//[][] -> Header
-	FMemory::Memcpy(Packet.GetData(), &BodyLength, 2);
-	//Packet.Add((uint8)((BodyLength >> 8) & 0xFF));
-	//Packet.Add((uint8)((BodyLength) & 0xFF));
-	Packet.SetNum(2);
+	Packet.Add((uint8)((BodyLength >> 8) & 0xFF));
+	Packet.Add((uint8)((BodyLength) & 0xFF));
 	Packet.Append(Body, BodyLength);
 
 	int32 SentTotalBytes = 0;
 	while (SentTotalBytes < Packet.Num())
 	{
 		int32 SentBytes = 0;
-		if (ServerSocket->Send(Packet.GetData() + SentTotalBytes, Packet.Num() - SentTotalBytes, SentBytes) || SentBytes < 0)
+		if (!ServerSocket->Send(Packet.GetData() + SentTotalBytes, Packet.Num() - SentTotalBytes, SentBytes) || SentBytes < 0)
 		{
 			return false;
 		}
@@ -170,12 +211,15 @@ void UTCPClientSubsystem::DispatchPacket()
 	{
 	case UserPacket::PacketType_S2C_Login:
 	{
-		//Delegate∑Œ πŸ≤ﬁ
+		//DelegateÎ°ú Î∞îÍøà
 		const auto* LoginData = UserPacketData->data_as_S2C_Login();
 		
-		FString Message = LoginData->message() ? UTF8_TO_TCHAR(LoginData->message()) : FString();
+		FString Message = UTF8_TO_TCHAR(LoginData->message()->c_str());
+		bool bSuccess = LoginData->success();
 
 		UE_LOG(LogTemp, Warning, TEXT("Login %d %s"), LoginData->client_socket_id(),  *Message);
+
+		OnTCPLoginResponse.Broadcast(bSuccess, Message);
 	}
 	break;
 	case UserPacket::PacketType_S2C_Spawn:
@@ -201,9 +245,12 @@ void UTCPClientSubsystem::DispatchPacket()
 	{
 		auto SignupPacket = UserPacketData->data_as_S2C_Signup();
 
-		{
+		FString Message = UTF8_TO_TCHAR(SignupPacket->message()->c_str());
+		bool bSuccess = SignupPacket->success();
 
-		}
+		UE_LOG(LogTemp, Warning, TEXT("Signup Result : %s"), *Message);
+
+		OnTCPSignupResponse.Broadcast(bSuccess, Message);
 	}
 	break;
 	}

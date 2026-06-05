@@ -12,7 +12,8 @@
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnTCPConnected);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnTCPDisconnected);
-
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnTCPLoginResponse, bool, bSuccess, const FString&, Message);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnTCPSignupResponse, bool, bSuccess, const FString&, Message);
 
 class FSocket;
 
@@ -20,11 +21,14 @@ class FSocket;
 /**
  *
  */
-UCLASS()
+UCLASS(BlueprintType, Blueprintable)
 class TCPFLATBUFFERSAMPLE_API UTCPClientSubsystem : public UGameInstanceSubsystem, public FTickableGameObject
 {
 	GENERATED_BODY()
 public:
+
+	virtual void Deinitialize() override;
+
 
 	UFUNCTION(BlueprintCallable, Category = "TCP")
 	bool Connect(const FString& Host, int32 Port);
@@ -41,8 +45,17 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "TCP")
 	FOnTCPDisconnected OnTCPDisconnected;
 
+	UPROPERTY(BlueprintAssignable, Category = "TCP|Event")
+	FOnTCPLoginResponse OnTCPLoginResponse;
 
+	UPROPERTY(BlueprintAssignable, Category = "TCP|Event")
+	FOnTCPSignupResponse OnTCPSignupResponse;
+
+	UFUNCTION(BlueprintCallable, Category = "TCP")
 	void SendLogin(const FString& UserID, const FString& Password);
+
+	UFUNCTION(BlueprintCallable, Category = "TCP")
+	void SendSignup(const FString& UserID, const FString& Password, const FString& Name);
 
 
 
