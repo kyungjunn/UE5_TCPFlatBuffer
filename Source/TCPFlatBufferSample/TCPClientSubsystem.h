@@ -7,16 +7,21 @@
 
 #include "Tickable.h"
 
+#include "Containers/Queue.h"
+
 #include "TCPClientSubsystem.generated.h"
 
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnTCPConnected);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnTCPDisconnected);
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnTCPLoginResponse, bool, bSuccess, const FString&, Message);
-DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnTCPSignupResponse, bool, bSuccess, const FString&, Message);
+//DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnTCPLoginResponse, bool, bSuccess, const FString&, Message);
+//DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnTCPSignupResponse, bool, bSuccess, const FString&, Message);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnLoginCallback, bool, bSuccess, const FString&, Message);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnSignupCallback, bool, bSuccess, const FString&, Message);
 
 class FSocket;
-
+class FTCPRecvWorker;
+class FRunnableThread;
 
 /**
  *
@@ -45,11 +50,17 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "TCP")
 	FOnTCPDisconnected OnTCPDisconnected;
 
-	UPROPERTY(BlueprintAssignable, Category = "TCP|Event")
-	FOnTCPLoginResponse OnTCPLoginResponse;
+	//UPROPERTY(BlueprintAssignable, Category = "TCP|Event")
+	//FOnTCPLoginResponse OnTCPLoginResponse;
+
+	//UPROPERTY(BlueprintAssignable, Category = "TCP|Event")
+	//FOnTCPSignupResponse OnTCPSignupResponse;
 
 	UPROPERTY(BlueprintAssignable, Category = "TCP|Event")
-	FOnTCPSignupResponse OnTCPSignupResponse;
+	FOnLoginCallback OnLoginCallback;
+
+	UPROPERTY(BlueprintAssignable, Category = "TCP|Event")
+	FOnSignupCallback OnSignupCallback;
 
 	UFUNCTION(BlueprintCallable, Category = "TCP")
 	void SendLogin(const FString& UserID, const FString& Password);
@@ -60,6 +71,12 @@ public:
 
 
 private:
+
+	FTCPRecvWorker* RecvWorker = nullptr;
+	FRunnableThread* RecvThread = nullptr;
+
+	//stl::queue<std::vector<char>>
+	TQueue<TArray<uint8>> RecvQueue;
 
 	TArray<uint8> RecvBuffer;
 

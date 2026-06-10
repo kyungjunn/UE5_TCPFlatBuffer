@@ -6,6 +6,8 @@
 #include "Sockets.h"
 #include "IPAddress.h"
 #include "Interfaces/IPv4/IPv4Address.h"
+#include "TCPRecvWorker.h"
+#include "HAL/RunnableThread.h"
 
 #include "UserPacket_generated.h"
 
@@ -47,6 +49,13 @@ bool UTCPClientSubsystem::Connect(const FString& Host, int32 Port)
 
 	ServerSocket->SetNonBlocking(false);
 
+	//RecvThread 생성
+	RecvQueue.Empty();
+
+	RecvWorker = new FTCPRecvWorker(ServerSocket, RecvQueue); // 스레드에서 실행되는 함수
+	RecvThread = FRunnableThread::Create(RecvWorker, TEXT("TCPRecvWorker"));// 스레드 생성(함수)
+	
+
 	OnTCPConnected.Broadcast();
 
 	return true;
@@ -55,16 +64,34 @@ bool UTCPClientSubsystem::Connect(const FString& Host, int32 Port)
 
 void UTCPClientSubsystem::Disconnect()
 {
-	ISocketSubsystem* SocketSubSystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+	if (RecvThread)
+	{
+		RecvThread->Kill(true);
+		delete RecvThread;
+		RecvThread = nullptr;
+	}
 
-	//closesocket
-	ServerSocket->Close();
-	SocketSubSystem->DestroySocket(ServerSocket);
+	if (RecvWorker)
+	{
+		RecvWorker->Stop();
+		delete RecvWorker;
+		RecvWorker = nullptr;
+	}
 
-	ServerSocket = nullptr;
-
+	RecvQueue.Empty();
 
 	OnTCPDisconnected.Broadcast();
+
+	if (ServerSocket)
+	{
+		ISocketSubsystem* SocketSubSystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
+
+		//closesocket
+		ServerSocket->Close();
+		SocketSubSystem->DestroySocket(ServerSocket);
+
+		ServerSocket = nullptr;
+	}
 }
 
 bool UTCPClientSubsystem::IsConncted() const
@@ -125,51 +152,6 @@ void UTCPClientSubsystem::SendSignup(const FString& UserID, const FString& Passw
 
 void UTCPClientSubsystem::RecvAll()
 {
-	if (!IsConncted())
-	{
-		return;
-	}
-
-	uint32 Pending = 0;
-	if (!ServerSocket->HasPendingData(Pending) || Pending <= 0)
-	{
-		return;
-	}
-
-	//1. 2byte 헤더 받기
-	uint16 NetPacketSize = 0; //BigEndian
-	uint16 PacketSize = 0; //LitteleEndian
-	int32 TotalRecvBytes = 0;
-	int32 RecvBytes = 0;
-	//2바이트 받았냐?
-	while (TotalRecvBytes < (int32)sizeof(NetPacketSize))
-	{
-		if (!ServerSocket->Recv((uint8*)&NetPacketSize + TotalRecvBytes, sizeof(NetPacketSize) - TotalRecvBytes, RecvBytes) || RecvBytes == 0)
-		{
-			Disconnect();
-			break;
-		}
-		TotalRecvBytes += RecvBytes;
-	}
-	PacketSize = NETWORK_ORDER16(NetPacketSize);
-
-
-	//Body
-	RecvBuffer.SetNumUninitialized(PacketSize);
-	TotalRecvBytes = 0;
-	RecvBytes = 0;
-	while (TotalRecvBytes < (int32)(PacketSize))
-	{
-		if (!ServerSocket->Recv(RecvBuffer.GetData() + TotalRecvBytes, PacketSize - TotalRecvBytes, RecvBytes) || RecvBytes == 0)
-		{
-			Disconnect();
-			break;
-		}
-		TotalRecvBytes += RecvBytes;
-	}
-
-	DispatchPacket();
-	RecvBuffer.Reset();
 
 }
 
@@ -215,11 +197,12 @@ void UTCPClientSubsystem::DispatchPacket()
 		const auto* LoginData = UserPacketData->data_as_S2C_Login();
 		
 		FString Message = UTF8_TO_TCHAR(LoginData->message()->c_str());
-		bool bSuccess = LoginData->success();
+		//bool bSuccess = LoginData->success();
 
 		UE_LOG(LogTemp, Warning, TEXT("Login %d %s"), LoginData->client_socket_id(),  *Message);
 
-		OnTCPLoginResponse.Broadcast(bSuccess, Message);
+		//OnLoginCallback.Broadcast(bSuccess, Message);
+		OnLoginCallback.Broadcast(LoginData->success(), Message);
 	}
 	break;
 	case UserPacket::PacketType_S2C_Spawn:
@@ -243,14 +226,16 @@ void UTCPClientSubsystem::DispatchPacket()
 
 	case UserPacket::PacketType_S2C_Signup:
 	{
-		auto SignupPacket = UserPacketData->data_as_S2C_Signup();
+		const auto* SignupPacket = UserPacketData->data_as_S2C_Signup();
 
 		FString Message = UTF8_TO_TCHAR(SignupPacket->message()->c_str());
-		bool bSuccess = SignupPacket->success();
+		//bool bSuccess = SignupPacket->success();
 
 		UE_LOG(LogTemp, Warning, TEXT("Signup Result : %s"), *Message);
 
-		OnTCPSignupResponse.Broadcast(bSuccess, Message);
+
+		//OnTCPSignupResponse.Broadcast(bSuccess, Message);
+		OnSignupCallback.Broadcast(SignupPacket->success(), Message);
 	}
 	break;
 	}
@@ -263,5 +248,17 @@ TStatId UTCPClientSubsystem::GetStatId() const
 
 void UTCPClientSubsystem::Tick(float DeltaTime)
 {
-	RecvAll();
+	// 메세지 구독
+	if (!RecvWorker)
+	{
+		return;
+	}
+
+	// 큐 확인
+	TArray<uint8> Packet;
+	while (RecvQueue.Dequeue(Packet))
+	{
+		RecvBuffer = MoveTemp(Packet);
+		DispatchPacket();
+	}
 }
